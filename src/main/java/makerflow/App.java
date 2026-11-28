@@ -6,6 +6,7 @@ import io.javalin.Javalin;
 import io.javalin.http.Context;
 import io.javalin.http.HttpResponseException;
 import io.javalin.http.staticfiles.Location;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -21,9 +22,7 @@ public final class App {
 
     public static void main(String[] args) throws Exception {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(required("MAKERFLOW_JDBC_URL"));
-        config.setUsername(required("MAKERFLOW_DB_USER"));
-        config.setPassword(required("MAKERFLOW_DB_PASSWORD"));
+        configureDatabase(config);
         config.setMaximumPoolSize(10);
         HikariDataSource pool = new HikariDataSource(config);
         String demoPassword = System.getenv("MAKERFLOW_DEMO_PASSWORD");
@@ -155,6 +154,34 @@ public final class App {
             app.stop();
             pool.close();
         }));
+    }
+
+    private static void configureDatabase(HikariConfig config) {
+        String managedUrl = System.getenv("MAKERFLOW_DATABASE_URL");
+        if (managedUrl == null || managedUrl.isBlank()) {
+            config.setJdbcUrl(required("MAKERFLOW_JDBC_URL"));
+            config.setUsername(required("MAKERFLOW_DB_USER"));
+            config.setPassword(required("MAKERFLOW_DB_PASSWORD"));
+            return;
+        }
+        URI uri;
+        try { uri = URI.create(managedUrl); }
+        catch (IllegalArgumentException error) { throw invalidDatabaseUrl(); }
+        String credentials = uri.getUserInfo();
+        if (!"postgresql".equals(uri.getScheme()) || uri.getHost() == null || uri.getPath().length() <= 1
+            || credentials == null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw invalidDatabaseUrl();
+        }
+        int separator = credentials.indexOf(':');
+        if (separator <= 0 || separator == credentials.length() - 1) throw invalidDatabaseUrl();
+        config.setUsername(credentials.substring(0, separator));
+        config.setPassword(credentials.substring(separator + 1));
+        String port = uri.getPort() < 0 ? "" : ":" + uri.getPort();
+        config.setJdbcUrl("jdbc:postgresql://" + uri.getHost() + port + uri.getRawPath());
+    }
+
+    private static IllegalArgumentException invalidDatabaseUrl() {
+        return new IllegalArgumentException("Set MAKERFLOW_DATABASE_URL to an internal PostgreSQL URL with credentials.");
     }
 
     private static String required(String key) {

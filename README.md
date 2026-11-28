@@ -63,6 +63,8 @@ java -jar target/makerflow-1.0.0.jar provision staff
 
 Use `provision member` for member accounts. Account provisioning is operator-run. A hosted instance needs a Java 21 or Docker web service, PostgreSQL with `btree_gist`, HTTPS, and the database settings from `.env.example` provided as host secrets. Use `/api/health` as the health check. Published demo data should live in a separate disposable database. The legacy hosted prototype is separate from the Java-backed application in this repository.
 
+The [Render Blueprint](render.yaml) packages the UI and API as one Docker service and wires it to an internal PostgreSQL database. It creates a disposable demo workspace with a generated sign-in password. The free database expires after 30 days, so keep real data on a separate deployment with durable PostgreSQL and demo mode disabled.
+
 ## Verification
 
 With a fresh demo database and the packaged app running, run:
@@ -74,4 +76,4 @@ psql -v ON_ERROR_STOP=1 -d makerflow -f tests/exclusion.sql
 
 The Node runner reads `MAKERFLOW_DEMO_PASSWORD` from its environment. Set `MAKERFLOW_TEST_URL` if the API runs on a port other than 8080. Tests create reservations and change demo equipment, so give each run a fresh database. The SQL check rolls back its fixtures.
 
-The local suite covers login and revocation, unauthorized staff actions, cross-account ownership, concurrent booking, cancellation and promotion, outage recovery, waitlist removal, notification persistence, and manual reassignment. The [GitHub Actions workflow](.github/workflows/ci.yml) builds both layers and runs the checks against a disposable PostgreSQL service.
+The local suite covers login and revocation, unauthorized staff actions, cross-account ownership, concurrent booking, cancellation and promotion, outage recovery, waitlist removal, notification persistence, and manual reassignment. The [GitHub Actions workflow](.github/workflows/ci.yml) builds both layers, runs the checks against a disposable PostgreSQL service, and smoke-tests the Docker Compose stack.

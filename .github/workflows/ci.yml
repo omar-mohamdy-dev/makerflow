@@ -6,9 +6,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     env:
-      MAKERFLOW_JDBC_URL: jdbc:postgresql://localhost:5432/makerflow
-      MAKERFLOW_DB_USER: makerflow
-      MAKERFLOW_DB_PASSWORD: ci-only-db-password
+      MAKERFLOW_DATABASE_URL: postgresql://makerflow:ci-only-db-password@localhost:5432/makerflow
       MAKERFLOW_DEMO_PASSWORD: ci-only-demo-password
     services:
       postgres:
