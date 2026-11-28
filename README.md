@@ -1,6 +1,16 @@
+<div align="center">
+
 # MakerFlow
 
-MakerFlow is an individual full-stack project for makerspace equipment reservations. Members find a machine, check a time window, and book or join a waitlist. Staff maintain the catalog, report outages, and recover affected reservations without changing the requested time.
+**Makerspace reservations and equipment outage recovery**
+
+Vue 3 · Java 21 · Javalin · PostgreSQL · Docker Compose
+
+[Quick start](#try-it-locally) · [Outage walkthrough](#outage-walkthrough) · [Architecture](#architecture-and-reservation-consistency) · [Tests](#verification)
+
+</div>
+
+MakerFlow is an independent full-stack project. Members reserve shared equipment by time and type. When a machine goes offline, MakerFlow tries to preserve each affected reservation by moving it to a compatible machine at the original time. If there’s no free replacement, the member gets priority on the waitlist.
 
 ![Member dashboard showing the equipment catalog, reservations, and waitlist](docs/screenshots/member-dashboard.png)
 
