@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: makerflow
+      POSTGRES_USER: ${MAKERFLOW_DB_USER:-makerflow}
+      POSTGRES_PASSWORD: ${MAKERFLOW_DB_PASSWORD:?Set MAKERFLOW_DB_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d makerflow"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - makerflow-db:/var/lib/postgresql/data
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MAKERFLOW_JDBC_URL: jdbc:postgresql://postgres:5432/makerflow
+      MAKERFLOW_DB_USER: ${MAKERFLOW_DB_USER:-makerflow}
+      MAKERFLOW_DB_PASSWORD: ${MAKERFLOW_DB_PASSWORD:?Set MAKERFLOW_DB_PASSWORD in .env}
+      MAKERFLOW_SECURE_COOKIES: "false"
+      MAKERFLOW_DEMO_PASSWORD: ${MAKERFLOW_DEMO_PASSWORD:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+volumes:
+  makerflow-db:

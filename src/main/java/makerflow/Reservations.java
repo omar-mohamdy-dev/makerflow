@@ -1,4 +1,4 @@
-package buzz;
+package makerflow;
 
 import io.javalin.http.HttpResponseException;
 import javax.sql.DataSource;
@@ -15,32 +15,133 @@ final class Reservations {
 
     Reservations(DataSource pool) { this.pool = pool; }
 
-    Map<String, Object> dashboard(String member, boolean staff) throws SQLException {
+    Map<String, Object> dashboard(String member) throws SQLException {
         try (var db = pool.getConnection()) {
-            var equipment = rows(db, "SELECT id, name, kind, online FROM equipment ORDER BY kind, name");
+            var equipment = rows(db, "SELECT id, name, kind, online, details, outage_reason FROM equipment ORDER BY kind, name");
             var reservations = rows(db, """
                 SELECT r.id, e.name, e.kind, lower(r.slot) AS start, upper(r.slot) AS end, r.state
                 FROM reservations r JOIN equipment e ON e.id=r.equipment_id
                 WHERE r.member=? AND r.state='confirmed' AND upper(r.slot)>now() ORDER BY lower(r.slot)
                 """, member);
+            var history = rows(db, """
+                SELECT r.id,e.name,e.kind,lower(r.slot) AS start,upper(r.slot) AS end,
+                    COALESCE(r.outcome, CASE WHEN r.state='confirmed' THEN 'completed' ELSE r.state END) AS state
+                FROM reservations r JOIN equipment e ON e.id=r.equipment_id
+                WHERE r.member=? AND (r.state='canceled' OR (r.state='confirmed' AND upper(r.slot)<=now()))
+                ORDER BY lower(r.slot) DESC, r.id DESC
+                """, member);
             var waitlist = rows(db, """
                 SELECT w.id, w.kind, lower(w.slot) AS start, upper(w.slot) AS end, w.state, w.expires_at, e.name
                 FROM waitlist w LEFT JOIN reservations r ON r.id=w.hold_id LEFT JOIN equipment e ON e.id=r.equipment_id
-                WHERE w.member=? AND w.state IN ('waiting','offered') AND upper(w.slot)>now() ORDER BY w.id
+                WHERE w.member=?  ORDER BY w.id
                 """, member);
             var notifications = rows(db, """
                 SELECT id, message, created_at FROM notifications WHERE member=? ORDER BY id DESC LIMIT 20
                 """, member);
-            var schedule = rows(db, """
-                SELECT r.id,e.name,e.kind,lower(r.slot) AS start,upper(r.slot) AS end,r.state,
-                    CASE WHEN ? THEN r.member ELSE NULL END AS member
-                FROM reservations r JOIN equipment e ON e.id=r.equipment_id
-                WHERE r.state IN ('confirmed','held') AND upper(r.slot)>now()
-                ORDER BY lower(r.slot), e.name LIMIT 100
-                """, staff);
-            return Map.of("equipment", equipment, "reservations", reservations, "waitlist", waitlist,
-                "notifications", notifications, "schedule", schedule);
+            return Map.of("equipment", equipment, "reservations", reservations, "history", history, "waitlist", waitlist, "notifications", notifications);
         }
+    }
+
+    List<Map<String,Object>> availability(OffsetDateTime start, OffsetDateTime end) throws SQLException {
+        try (var db = pool.getConnection()) {
+            return rows(db, """
+                SELECT e.id, e.online AND NOT EXISTS (
+                    SELECT 1 FROM reservations r WHERE r.equipment_id=e.id
+                    AND r.slot && tstzrange(?,?,'[)') AND
+                    (r.state='confirmed' OR (r.state='held' AND EXISTS (
+                        SELECT 1 FROM waitlist w WHERE w.hold_id=r.id AND w.expires_at>clock_timestamp()
+                    )))
+                ) AS available FROM equipment e ORDER BY e.id
+                """, start, end);
+        }
+    }
+
+    Map<String,Object> operations() throws SQLException {
+        try (var db = pool.getConnection()) {
+            return Map.of(
+                "reservations", rows(db, """
+                    SELECT r.id,r.member,e.id AS equipment_id,e.name,e.kind,lower(r.slot) AS start,upper(r.slot) AS end
+                    FROM reservations r JOIN equipment e ON e.id=r.equipment_id
+                    WHERE r.state='confirmed' AND upper(r.slot)>now() ORDER BY lower(r.slot)
+                    """),
+                "waitlist", rows(db, """
+                    SELECT id,member,kind,lower(slot) AS start,upper(slot) AS end,state,recovery,expires_at
+                    FROM waitlist WHERE state IN ('waiting','offered') ORDER BY recovery DESC,id
+                    """),
+                "changes", rows(db, """
+                    SELECT c.*,r.member,lower(r.slot) AS start,upper(r.slot) AS end
+                    FROM reservation_changes c JOIN reservations r ON r.id=c.reservation_id
+                    ORDER BY c.id DESC LIMIT 100
+                    """));
+        }
+    }
+
+    List<Map<String,Object>> affected(long id) throws SQLException {
+        try (var db = pool.getConnection()) {
+            return rows(db, """
+                SELECT id,member,lower(slot) AS start,upper(slot) AS end,state
+                FROM reservations WHERE equipment_id=? AND state IN ('confirmed','held')
+                AND upper(slot)>clock_timestamp() ORDER BY lower(slot),id
+                """, id);
+        }
+    }
+
+    Map<String,Object> saveEquipment(Long id, String name, String kind, String details) throws SQLException {
+        return write(db -> {
+            var saved = id == null
+                ? rows(db, "INSERT INTO equipment (name,kind,details) VALUES (?,?,?) RETURNING id", name, kind, details)
+                : rows(db, "UPDATE equipment SET name=?,details=? WHERE id=? AND kind=? RETURNING id", name, details, id, kind);
+            if (saved.isEmpty()) throw new HttpResponseException(409, "Equipment was removed or its type differs.");
+            sweep(db);
+            offerWaiting(db);
+            return saved.getFirst();
+        });
+    }
+
+    void reassign(long reservationId, long equipmentId, String reason, String actor) throws SQLException {
+        write(db -> {
+            sweep(db);
+            var bookings = rows(db, """
+                SELECT r.member,r.equipment_id,e.name,e.kind,r.slot::text AS slot
+                FROM reservations r JOIN equipment e ON e.id=r.equipment_id
+                WHERE r.id=? AND r.state='confirmed' AND lower(r.slot)>clock_timestamp()
+                """, reservationId);
+            if (bookings.isEmpty()) throw new HttpResponseException(409, "Only future confirmed reservations can be reassigned.");
+            var booking = bookings.getFirst();
+            if (booking.get("equipment_id").equals(equipmentId)) {
+                throw new HttpResponseException(409, "Choose a different machine.");
+            }
+            var machines = rows(db, """
+                SELECT e.id,e.name FROM equipment e WHERE e.id=? AND e.kind=? AND e.online AND NOT EXISTS (
+                    SELECT 1 FROM reservations r WHERE r.equipment_id=e.id
+                    AND r.state IN ('confirmed','held') AND r.slot && ?::tstzrange
+                )
+                """, equipmentId, booking.get("kind"), booking.get("slot"));
+            if (machines.isEmpty()) throw new HttpResponseException(409, "The machine must be compatible and free for the original time.");
+            move(db, reservationId, (String) booking.get("member"), booking.get("name"), machines.getFirst(), reason, actor);
+            offerWaiting(db);
+            return null;
+        });
+    }
+
+    void removeWaitlist(String owner, long id) throws SQLException {
+        write(db -> {
+            sweep(db);
+            var removed = rows(db, """
+                UPDATE waitlist SET state='withdrawn', expires_at=NULL
+                WHERE id=? AND (?::text IS NULL OR member=?) AND state IN ('waiting','offered')
+                RETURNING member,hold_id
+                """, id, owner, owner);
+            if (removed.isEmpty()) throw new HttpResponseException(409, "This waitlist entry cannot be removed.");
+            var entry = removed.getFirst();
+            if (entry.get("hold_id") != null) {
+                change(db, "UPDATE reservations SET state='canceled',outcome='offer withdrawn' WHERE id=?", entry.get("hold_id"));
+            }
+            notify(db, (String) entry.get("member"), owner == null
+                ? "Staff removed your waitlist entry." : "You left the waitlist.");
+            offerWaiting(db);
+            return null;
+        });
     }
 
     Map<String, Object> book(String member, String kind, OffsetDateTime start, OffsetDateTime end) throws SQLException {
@@ -48,6 +149,7 @@ final class Reservations {
             if (rows(db, "SELECT id FROM equipment WHERE kind=? LIMIT 1", kind).isEmpty()) {
                 throw new IllegalArgumentException("This equipment type does not exist.");
             }
+            if (!start.isAfter(OffsetDateTime.now())) throw new IllegalArgumentException("This slot has already started.");
             String slot = "[" + start + "," + end + ")";
             sweep(db);
             offerWaiting(db);
@@ -59,6 +161,7 @@ final class Reservations {
             var machine = available(db, kind, slot);
             if (machine != null) {
                 long id = reserve(db, machine, member, slot, "confirmed");
+                notify(db, member, "Your reservation on " + machine.get("name") + " is confirmed.");
                 return Map.of("state", "confirmed", "id", id, "equipment", machine.get("name"));
             }
             queue(db, member, kind, slot, false);
@@ -66,30 +169,19 @@ final class Reservations {
         });
     }
 
-    void cancel(String member, long id) throws SQLException {
+    void cancel(String member, long id, String actor) throws SQLException {
         write(db -> {
             var canceled = rows(db, """
-                UPDATE reservations SET state='canceled' WHERE id=? AND member=? AND state='confirmed' AND lower(slot)>now()
-                RETURNING id
-                """, id, member);
+                UPDATE reservations SET state='canceled' WHERE id=? AND (?::text IS NULL OR member=?) AND state='confirmed'
+                AND lower(slot)>clock_timestamp()
+                RETURNING member,equipment_id
+                """, id, member, member);
             if (canceled.isEmpty()) throw new HttpResponseException(409, "This reservation can no longer be canceled.");
-            sweep(db);
-            offerWaiting(db);
-            return null;
-        });
-    }
-
-    void withdraw(String member, long id) throws SQLException {
-        write(db -> {
-            var entries = rows(db, """
-                DELETE FROM waitlist WHERE id=? AND member=? AND state IN ('waiting','offered')
-                RETURNING hold_id
-                """, id, member);
-            if (entries.isEmpty()) throw new HttpResponseException(409, "This waitlist entry is no longer active.");
-            Object hold = entries.getFirst().get("hold_id");
-            if (hold != null) {
-                change(db, "UPDATE reservations SET state='canceled' WHERE id=?", hold);
-            }
+            var booking = canceled.getFirst();
+            var machine = rows(db, "SELECT name FROM equipment WHERE id=?", booking.get("equipment_id")).getFirst();
+            recordChange(db, id, machine.get("name"), null, "canceled", member == null ? "Staff canceled" : "Member canceled", actor);
+            notify(db, (String) booking.get("member"), (member == null ? "Staff canceled" : "You canceled")
+                + " your reservation on " + machine.get("name") + ".");
             sweep(db);
             offerWaiting(db);
             return null;
@@ -110,9 +202,10 @@ final class Reservations {
         });
     }
 
-    Map<String, Integer> setOnline(long id, boolean online) throws SQLException {
+    Map<String, Integer> setOnline(long id, boolean online, String reason, String actor) throws SQLException {
         return write(db -> {
-            var machines = rows(db, "UPDATE equipment SET online=? WHERE id=? RETURNING name,kind", online, id);
+            sweep(db);
+            var machines = rows(db, "UPDATE equipment SET online=?,outage_reason=? WHERE id=? RETURNING name,kind", online, reason, id);
             if (machines.isEmpty()) throw new HttpResponseException(404, "Equipment not found.");
             var machine = machines.getFirst();
             String kind = (String) machine.get("kind");
@@ -121,8 +214,8 @@ final class Reservations {
             int interrupted = 0;
             if (!online) {
                 var affected = rows(db, """
-                    SELECT id, member, slot::text AS slot, state, lower(slot)<=now() AS started
-                    FROM reservations WHERE equipment_id=? AND state IN ('confirmed','held') AND upper(slot)>now()
+                    SELECT id, member, slot::text AS slot, state, lower(slot)<=clock_timestamp() AS started
+                    FROM reservations WHERE equipment_id=? AND state IN ('confirmed','held') AND upper(slot)>clock_timestamp()
                     ORDER BY lower(slot), id
                     """, id);
                 for (var reservation : affected) {
@@ -130,18 +223,20 @@ final class Reservations {
                     String slot = (String) reservation.get("slot");
                     long reservationId = (Long) reservation.get("id");
                     if (reservation.get("state").equals("held")) {
-                        change(db, "UPDATE reservations SET state='canceled' WHERE id=?", reservationId);
+                        change(db, "UPDATE reservations SET state='canceled',outcome='offer withdrawn' WHERE id=?", reservationId);
+                        recordChange(db, reservationId, machine.get("name"), null, "offer restored to waitlist", reason, actor);
                         change(db, "UPDATE waitlist SET state='waiting',hold_id=NULL,expires_at=NULL WHERE hold_id=?", reservationId);
                         notify(db, member, "Your offered equipment went offline. Your place on the waitlist was restored.");
                         continue;
                     }
                     var replacement = available(db, kind, slot);
                     if (replacement != null && !(Boolean) reservation.get("started")) {
-                        change(db, "UPDATE reservations SET equipment_id=? WHERE id=?", replacement.get("id"), reservationId);
-                        notify(db, member, machine.get("name") + " went offline. Your reservation moved to " + replacement.get("name") + ".");
+                        move(db, reservationId, member, machine.get("name"), replacement, reason, actor);
                         moved++;
                     } else {
-                        change(db, "UPDATE reservations SET state='canceled' WHERE id=?", reservationId);
+                        String outcome = (Boolean) reservation.get("started") ? "interrupted" : "waitlisted after outage";
+                        change(db, "UPDATE reservations SET state='canceled',outcome=? WHERE id=?", outcome, reservationId);
+                        recordChange(db, reservationId, machine.get("name"), null, outcome, reason, actor);
                         if ((Boolean) reservation.get("started")) {
                             notify(db, member, machine.get("name") + " went offline during your session. Contact makerspace staff.");
                             interrupted++;
@@ -175,12 +270,12 @@ final class Reservations {
             change(db, "UPDATE reservations SET state='canceled' WHERE id=?", offer.get("hold_id"));
             notify(db, (String) offer.get("member"), "Your waitlist offer expired.");
         }
-        change(db, "UPDATE waitlist SET state='expired' WHERE state='waiting' AND lower(slot)<=now()");
+        change(db, "UPDATE waitlist SET state='expired' WHERE state='waiting' AND lower(slot)<=clock_timestamp()");
     }
 
     private void offerWaiting(Connection db) throws SQLException {
         for (var entry : rows(db, """
-            SELECT id,member,kind,slot::text AS slot FROM waitlist WHERE state='waiting' AND lower(slot)>now()
+            SELECT id,member,kind,slot::text AS slot FROM waitlist WHERE state='waiting' AND lower(slot)>clock_timestamp()
             ORDER BY recovery DESC,id
             """)) {
             String slot = (String) entry.get("slot");
@@ -220,6 +315,21 @@ final class Reservations {
             """, member, kind, slot, recovery);
     }
 
+    private void move(Connection db, long id, String member, Object previous, Map<String,Object> replacement,
+                      String reason, String actor) throws SQLException {
+        change(db, "UPDATE reservations SET equipment_id=? WHERE id=?", replacement.get("id"), id);
+        recordChange(db, id, previous, replacement.get("name"), "reassigned", reason, actor);
+        notify(db, member, "Reservation #" + id + " moved from " + previous + " to " + replacement.get("name")
+            + ". Your original time is unchanged.");
+    }
+
+    private void recordChange(Connection db, long id, Object from, Object to, String outcome, String reason, String actor) throws SQLException {
+        change(db, """
+            INSERT INTO reservation_changes (reservation_id,from_equipment,to_equipment,outcome,reason,actor)
+            VALUES (?,?,?,?,?,?)
+            """, id, from, to, outcome, reason, actor);
+    }
+
     private void notify(Connection db, String member, String message) throws SQLException {
         change(db, "INSERT INTO notifications (member,message) VALUES (?,?)", member, message);
     }
@@ -240,6 +350,9 @@ final class Reservations {
                 db.rollback();
                 if (error instanceof SQLException sql && "23P01".equals(sql.getSQLState())) {
                     throw new HttpResponseException(409, "This machine already has a reservation in that time window.");
+                }
+                if (error instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+                    throw new HttpResponseException(409, "Equipment names must be unique.");
                 }
                 throw error;
             }

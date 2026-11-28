@@ -1,0 +1,50 @@
+:root{font-family:Inter,system-ui,sans-serif;background:#f4f4ef;color:#1d2622;font-size:16px;font-synthesis:none}
+*{box-sizing:border-box}
+body{margin:0}
+.topbar{min-height:74px;background:#172723;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px max(22px,calc((100vw - 1120px)/2))}
+.wordmark{font-size:22px;font-weight:750;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand-dot{width:13px;height:13px;background:#eec76a;border-radius:50%}
+main{max-width:1164px;margin:auto;padding:40px 22px 56px}
+.intro{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:24px}
+.section-label{font-size:.72rem;letter-spacing:.12em;font-weight:750;margin:0 0 8px;color:#566a60}
+h1{font-size:clamp(2rem,5vw,3.05rem);margin:0;letter-spacing:-.045em;line-height:1.05}
+h2{font-size:1.08rem;margin:0 0 8px}
+.availability{white-space:nowrap;font-size:.91rem;color:#42574d;margin:0 0 3px}
+.live-dot{width:8px;height:8px;background:#327d56;border-radius:50%;display:inline-block;margin-right:8px}
+.equipment-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:24px}
+.machine,.panel{background:#fff;border:1px solid #dce2db;border-radius:12px;padding:18px}
+.machine p{margin:0;color:#546058;font-size:.9rem}
+.machine-title{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:13px}
+.machine-icon{padding:6px 9px;background:#edf2ea;color:#325147;border-radius:6px}
+.status{border-radius:20px;text-align:center;background:#e6f2e8;color:#28573b;padding:3px 7px;font-size:.78rem;overflow-wrap:anywhere}
+.status.offline{background:#f9e9e4;color:#843627}
+.workspace{display:grid;grid-template-columns:1fr 1.55fr;gap:16px;align-items:start}
+.activity{display:grid;gap:14px}
+form{display:grid;gap:13px}
+form label{display:grid;gap:5px;font-size:.86rem;font-weight:600}
+input,select,button{font:inherit;border-radius:7px}
+input,select{width:100%;padding:9px;color:#1d2622;background:white;border:1px solid #b9c7be}
+button{cursor:pointer;border:1px solid #234c3d;background:#235443;color:white;padding:9px 12px;font-weight:650;font-size:.85rem}
+button.secondary{background:white;color:#264b3e;border-color:#b3c6b9}
+.machine button{margin-top:13px}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #ae7002;outline-offset:2px}
+.hint{font-size:.85rem;color:#536057;margin:0}
+.entries{list-style:none;margin:0;padding:0}
+.entries li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #e1e8e0;font-size:.9rem}
+.entries small{display:block;margin-top:3px;color:#536057}
+.notice{padding:10px 14px;background:#e4f2e7;color:#285137;border-radius:7px}
+.failure{background:#fae9e6;color:#792e20}
+@media(max-width:760px){.equipment-grid{grid-template-columns:repeat(2,1fr)}.workspace{grid-template-columns:1fr}}
+@media(max-width:420px){.topbar,.intro{align-items:start}.intro{flex-direction:column}.equipment-grid{grid-template-columns:1fr}}
+
+.login { max-width: 480px; margin: 60px auto; }
+.login h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); }
+.catalog-controls, .actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+.catalog-controls { margin: 0 0 18px; }
+.catalog-controls label { flex: 1 1 240px; max-width: 360px; }
+.staff-panels { display: grid; gap: 16px; margin-top: 24px; }
+textarea { font: inherit; color: inherit; border: 1px solid #c9d0d8; border-radius: 8px; padding: 10px; min-height: 80px; resize: vertical; }
+.slot-status { font-weight: 700; }
+.entries li > div { min-width: 0; overflow-wrap: anywhere; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

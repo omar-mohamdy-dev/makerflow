@@ -1,0 +1,59 @@
+name: Build and integration tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      MAKERFLOW_JDBC_URL: jdbc:postgresql://localhost:5432/makerflow
+      MAKERFLOW_DB_USER: makerflow
+      MAKERFLOW_DB_PASSWORD: ci-only-db-password
+      MAKERFLOW_DEMO_PASSWORD: ci-only-demo-password
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: makerflow
+          POSTGRES_USER: makerflow
+          POSTGRES_PASSWORD: ci-only-db-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U makerflow"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: mvn -B verify
+      - name: Test the packaged application against PostgreSQL
+        run: |
+          java -jar target/makerflow-1.0.0.jar > "${RUNNER_TEMP}/makerflow.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://localhost:8080/api/health; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://localhost:8080/api/health
+          node --test tests/integration.mjs
+      - name: Verify the PostgreSQL exclusion constraint directly
+        env:
+          CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: docker exec -i "$CONTAINER_ID" psql -v ON_ERROR_STOP=1 -U makerflow -d makerflow < tests/exclusion.sql
+      - name: Show server log on failure
+        if: failure()
+        run: cat "${RUNNER_TEMP}/makerflow.log" 2>/dev/null || true
